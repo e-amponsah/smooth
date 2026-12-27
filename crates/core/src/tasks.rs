@@ -119,6 +119,45 @@ pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a
     by_exe.all(|id| id == first).then_some(first)
 }
 
+/// Programs that show pages in tabs.
+pub fn is_browser(exe: &str) -> bool {
+    const KNOWN: [&str; 14] = ["arc", "brave", "chrome", "chromium", "firefox", "floorp", "helium", "librewolf", "msedge", "opera", "thorium", "vivaldi", "waterfox", "zen"];
+    let name = exe.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+    name.strip_suffix(".exe").is_some_and(|n| KNOWN.contains(&n))
+}
+
+/// Which of these tabs or windows plays `title`? Sites add their name to it, some a number of messages in front,
+/// and browsers say behind it that there is sound.
+pub fn playing(title: &str, names: &[String]) -> Option<usize> {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = words(title);
+    if title.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = names.iter().map(|n| words(n)).collect();
+    // The lower, the surer.
+    let rank = |name: &str| {
+        let bare = name.strip_prefix('(').and_then(|n| n.split_once(") ")).filter(|(n, _)| n.trim_end_matches('+').parse::<u32>().is_ok()).map_or(name, |(_, n)| n);
+        name.match_indices(&title)
+            .filter_map(|(i, _)| {
+                let (before, after) = (&name[..i], &name[i + title.len()..]);
+                if before.ends_with(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric) {
+                    return None;
+                }
+                // "Intro - Site" is the page of "Intro", "Intro to sums - Site" is another one.
+                let goes_on = after.trim_start().starts_with(char::is_alphanumeric);
+                Some((i != name.len() - bare.len()) as u8 * 2 + goes_on as u8)
+            })
+            .min()
+    };
+    let ranks: Vec<Option<u8>> = names.iter().map(|n| rank(n)).collect();
+    let best = ranks.iter().flatten().min()?;
+    let mut of = (0..names.len()).filter(|i| ranks[*i] == Some(*best));
+    // The same page twice: the one with more behind its name is the one with sound.
+    let first = of.next()?;
+    Some(of.fold(first, |a, b| if names[b].len() > names[a].len() && names[b].starts_with(&names[a]) { b } else { a }))
+}
+
 /// Something pinned to the Windows taskbar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shortcut {
@@ -277,6 +316,31 @@ mod tests {
         assert_eq!(media_owner(work.2, windows.into_iter()), None);
         assert_eq!(media_owner("BROWSER.exe", [work, work].into_iter()), Some("work.lnk"));
         assert_eq!(media_owner("", [("task", "", "")].into_iter()), None);
+    }
+
+    #[test]
+    fn the_tab_that_plays() {
+        let find = |title: &str, names: &[&str]| playing(title, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(find("Blue Train", &["Inbox (3)", "Blue Train - YouTube", "News"]), Some(1));
+        assert_eq!(find("Blue Train", &["Inbox", "(12) Blue  Train - YouTube - Audio playing"]), Some(1));
+        assert_eq!(find("Blue Train", &["Search: Blue Train", "Blue Train - YouTube"]), Some(1));
+        assert_eq!(find("Blue Train", &["News", "\u{25b6} Blue Train by John"]), Some(1));
+        // Others that only begin alike.
+        assert_eq!(find("Intro", &["Intro to sums - YouTube", "Intro - YouTube"]), Some(1));
+        assert_eq!(find("Intro", &["Introduction - YouTube", "Reintro"]), None);
+        // Opened twice, one with sound.
+        assert_eq!(find("Intro", &["Intro - YouTube", "Intro - YouTube - Audio playing"]), Some(1));
+        assert_eq!(find("Intro", &["Intro - YouTube - Audio playing", "Intro - YouTube"]), Some(0));
+        assert_eq!(find("żółć (live)", &["(ż", "żółć (live) - YouTube"]), Some(1));
+        assert_eq!(find("Blue Train", &["News"]), None);
+        assert_eq!(find(" ", &["", " ", "News"]), None);
+        assert_eq!(find("Intro", &[]), None);
+    }
+
+    #[test]
+    fn browsers() {
+        assert!(is_browser(r"C:\Program Files\Google\Chrome\Application\Chrome.exe") && is_browser("firefox.exe"));
+        assert!(!is_browser(r"C:\Spotify\Spotify.exe") && !is_browser(r"C:\chrome.exe\other.exe") && !is_browser(""));
     }
 
     #[test]

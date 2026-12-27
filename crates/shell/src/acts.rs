@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, power, tabs, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -63,6 +63,7 @@ impl App {
             Act::Close => self.close(true),
 
             Act::App(id) => self.app(&id, at.monitor),
+            Act::Playing(id) => self.playing(&id),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
@@ -466,6 +467,19 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
+    }
+    /// Bring a browser forward at the tab that is playing. If there is no telling which, it stays at the one it shows.
+    fn playing(&mut self, id: &str) {
+        let (all, names): (Vec<isize>, Vec<String>) = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| (w.hwnd, w.title.clone())).unzip();
+        let title = self.st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+        // A video in full screen hides the tabs, but gives the window its name.
+        let named = smooth_core::tasks::playing(&title, &names).map(|i| all[i]);
+        let Some(shown) = named.or(smooth_core::tasks::to_show(&all, self.st.active)) else {
+            return self.launch(id.to_string(), false);
+        };
+        self.close(false);
+        self.poke(id, Poke::Hop(STEP));
+        util::thread("tab", move || tabs::show(&all, &title, shown));
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();

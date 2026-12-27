@@ -156,6 +156,8 @@ pub enum Act {
     Toggle(What),
     Close,
     App(String),
+    /// The browser that plays something, at the tab it plays in.
+    Playing(String),
     Windows(String),
     Launch(String),
     Admin(String),
